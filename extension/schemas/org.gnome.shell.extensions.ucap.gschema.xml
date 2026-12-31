@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.ucap" path="/org/gnome/shell/extensions/ucap/">
+    <key name="language" type="s">
+      <choices><choice value="id"/><choice value="en"/></choices>
+      <default>'id'</default>
+      <summary>Main language</summary>
+    </key>
+  </schema>
+</schemalist>

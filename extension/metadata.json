@@ -1,0 +1,10 @@
+{
+  "uuid": "ucap@spdin",
+  "name": "Ucap",
+  "description": "Dictation in the top bar. Speech is turned into text on your own computer with TinyASR.",
+  "shell-version": [
+    "46"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.ucap",
+  "url": "https://github.com/spdin/ucap"
+}
