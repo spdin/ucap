@@ -1,14 +1,17 @@
 //! Records the microphone, recognizes speech with TinyASR, reports as JSON lines on stdout. See ../docs/protocol.md.
 
+mod mic;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+mod resample;
 mod transcript;
 
+use mic::Microphone;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio, exit};
+use std::process::exit;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use tinyasr::{Models, Options, Session, VadState};
 use transcript::{Silence, Speech, Transcript};
@@ -19,7 +22,7 @@ const VAD_SAMPLES: usize = 512;
 const SILENCE_SECONDS: usize = 15;
 const THREADS: usize = 4;
 
-type Recorder = Arc<Mutex<Option<Child>>>;
+static MICROPHONE: Microphone = Microphone::new();
 
 enum Msg {
     Audio(Vec<f32>),
@@ -35,15 +38,8 @@ fn emit(v: Value) {
     }
 }
 
-fn stop_recorder(rec: &Recorder) {
-    if let Some(mut child) = rec.lock().unwrap().take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-fn fail(rec: &Recorder, message: String) -> ! {
-    stop_recorder(rec);
+fn fail(message: String) -> ! {
+    MICROPHONE.stop();
     emit(json!({"type": "error", "message": message}));
     exit(1)
 }
@@ -54,32 +50,50 @@ fn level(x: &[f32]) -> f32 {
     ((20.0 * rms.max(1e-6).log10() + 60.0) / 60.0).clamp(0.0, 1.0)
 }
 
-/// Reads audio on its own thread, so speech during model loading is queued instead of lost.
-fn read_audio(mut src: impl Read, tx: Sender<Msg>) {
-    let mut buf = [0u8; LEVEL_SAMPLES * 4];
-    loop {
-        let mut n = 0;
-        while n < buf.len() {
-            match src.read(&mut buf[n..]) {
-                Ok(0) | Err(_) => break,
-                Ok(k) => n += k,
-            }
+/// Cuts audio into blocks, reports their loudness and queues them. Runs beside the recognizer, so speech during model
+/// loading is kept.
+pub struct Blocks {
+    buf: Vec<f32>,
+    tx: Sender<Msg>,
+}
+
+impl Blocks {
+    fn push(&mut self, x: &[f32]) {
+        self.buf.extend_from_slice(x);
+        while self.buf.len() >= LEVEL_SAMPLES {
+            let rest = self.buf.split_off(LEVEL_SAMPLES);
+            self.send(rest);
         }
-        let x: Vec<f32> = buf[..n].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-        if !x.is_empty() {
-            emit(json!({"type": "level", "v": level(&x)}));
-            if tx.send(Msg::Audio(x)).is_err() {
-                return;
-            }
+    }
+
+    fn send(&mut self, rest: Vec<f32>) {
+        let block = std::mem::replace(&mut self.buf, rest);
+        emit(json!({"type": "level", "v": level(&block)}));
+        let _ = self.tx.send(Msg::Audio(block));
+    }
+
+    fn end(mut self) {
+        if !self.buf.is_empty() {
+            self.send(Vec::new());
         }
-        if n < buf.len() {
-            let _ = tx.send(Msg::AudioEnd);
-            return;
+        let _ = self.tx.send(Msg::AudioEnd);
+    }
+
+    /// Takes f32le samples until the source ends.
+    fn read(mut self, mut src: impl Read) {
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; LEVEL_SAMPLES * 4];
+        while let Ok(n @ 1..) = src.read(&mut chunk) {
+            bytes.extend_from_slice(&chunk[..n]);
+            let whole = bytes.len() / 4 * 4;
+            let x: Vec<f32> = bytes.drain(..whole).as_slice().chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            self.push(&x);
         }
+        self.end();
     }
 }
 
-fn read_commands(tx: Sender<Msg>, rec: Recorder) {
+fn read_commands(tx: Sender<Msg>) {
     for line in std::io::stdin().lock().lines() {
         match line {
             Ok(l) if l.trim() == "stop" => {
@@ -89,7 +103,7 @@ fn read_commands(tx: Sender<Msg>, rec: Recorder) {
             Err(_) => break,
         }
     }
-    stop_recorder(&rec);
+    MICROPHONE.stop();
     exit(0)
 }
 
@@ -115,52 +129,36 @@ fn args() -> Result<Args, String> {
 }
 
 fn main() {
-    let rec: Recorder = Arc::default();
-    let a = args().unwrap_or_else(|e| fail(&rec, e));
+    let a = args().unwrap_or_else(|e| fail(e));
     let pack = match a.lang.as_str() {
         "id" => "id-ms.tzf",
         "en" => "en-ru-uk.tzf",
-        l => fail(&rec, format!("Unsupported language: {l}")),
+        l => fail(format!("Unsupported language: {l}")),
     };
 
     let (tx, rx) = channel();
+    let blocks = Blocks { buf: Vec::new(), tx: tx.clone() };
     match &a.raw {
         Some(p) => {
-            let f = File::open(p).unwrap_or_else(|e| fail(&rec, format!("{}: {e}", p.display())));
-            let tx = tx.clone();
-            thread::spawn(move || read_audio(f, tx));
+            let f = File::open(p).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
+            thread::spawn(move || blocks.read(f));
         }
-        None => {
-            let mut child = Command::new("pw-record")
-                .args(["--rate", "16000", "--channels", "1", "--format", "f32", "--latency", "50ms", "--media-role", "Communication", "-"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap_or_else(|e| fail(&rec, format!("The microphone could not be opened: {e}")));
-            let out = child.stdout.take().unwrap();
-            *rec.lock().unwrap() = Some(child);
-            let tx = tx.clone();
-            thread::spawn(move || read_audio(out, tx));
-        }
+        None => MICROPHONE.start(blocks),
     }
-    {
-        let rec = rec.clone();
-        thread::spawn(move || read_commands(tx, rec));
-    }
+    thread::spawn(move || read_commands(tx));
 
     let mut models = Models::load_file(a.models.join(pack), a.models.join("silero_vad.onnx"))
-        .unwrap_or_else(|e| fail(&rec, format!("The model could not be loaded: {e}")));
+        .unwrap_or_else(|e| fail(format!("The model could not be loaded: {e}")));
     models.set_threads(THREADS);
     let clock = std::time::Instant::now();
     let opt = Options { clock: Some(Box::new(move || clock.elapsed().as_secs_f64())), low_cpu: true, ..Default::default() };
-    let mut session = Session::new(&models, &a.lang, opt).unwrap_or_else(|e| fail(&rec, e));
+    let mut session = Session::new(&models, &a.lang, opt).unwrap_or_else(|e| fail(e));
     emit(json!({"type": "ready"}));
 
     let mut text = Transcript::default();
     let mut silence = Silence::new(SILENCE_SECONDS * RATE);
-    let (vad, mut vad_state, mut vad_buf) = (load_vad(&a.models, &rec), VadState::new(), Vec::new());
-    let mut heard_any = false;
+    let (vad, mut vad_state, mut vad_buf) = (load_vad(&a.models), VadState::new(), Vec::new());
+    let (mut heard_any, mut muted) = (false, true);
     let mut speech = Speech::new(VAD_SAMPLES);
 
     let reason = 'run: loop {
@@ -172,6 +170,7 @@ fn main() {
             match m {
                 Msg::Audio(x) => {
                     heard_any = true;
+                    muted &= x.iter().all(|s| *s == 0.0);
                     batch.extend(x);
                 }
                 Msg::AudioEnd => ended = ended.or(Some("end")),
@@ -207,9 +206,13 @@ fn main() {
         }
     };
 
-    stop_recorder(&rec);
+    MICROPHONE.stop();
     if reason == "end" && a.raw.is_none() && !heard_any {
-        fail(&rec, "The microphone sent no sound. Check the input in Settings > Sound.".into());
+        fail("The microphone sent no sound. Check the input in your sound settings.".into());
+    }
+    // a real microphone always has some noise; exact zeros mean the system holds the sound back
+    if reason == "silence" && a.raw.is_none() && muted {
+        fail("The microphone is silent. Check that it is not muted and that Ucap may use it.".into());
     }
     text.apply(&session.finish(), &speech);
     emit(json!({"type": "done", "text": text.committed, "reason": reason}));
@@ -217,7 +220,7 @@ fn main() {
     exit(0)
 }
 
-fn load_vad(dir: &std::path::Path, rec: &Recorder) -> tinyasr::Vad {
-    let bytes = std::fs::read(dir.join("silero_vad.onnx")).unwrap_or_else(|e| fail(rec, format!("silero_vad.onnx: {e}")));
-    tinyasr::Vad::from_onnx(&bytes).unwrap_or_else(|e| fail(rec, e.into()))
+fn load_vad(dir: &std::path::Path) -> tinyasr::Vad {
+    let bytes = std::fs::read(dir.join("silero_vad.onnx")).unwrap_or_else(|e| fail(format!("silero_vad.onnx: {e}")));
+    tinyasr::Vad::from_onnx(&bytes).unwrap_or_else(|e| fail(e.into()))
 }

@@ -1,0 +1,112 @@
+# Builds and tests the Windows and Mac apps. A version tag also publishes them.
+name: Desktop
+on:
+  push:
+    branches: [main, desktop-app]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  audio:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg && pipx install uv
+      - run: tests/make-audio.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: audio, path: helper/tests/data }
+
+  build:
+    needs: audio
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, name: windows }
+          - { os: macos-15, name: mac }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { shell: bash } }
+    env:
+      # no Visual C++ runtime to install
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      UCAP_MODELS: ${{ github.workspace }}/models
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: audio, path: helper/tests/data }
+      - run: rustup update stable && rustup default stable
+      - run: ./models.sh models
+      - name: Test
+        run: |
+          (cd helper && cargo test --release --locked)
+          (cd desktop && cargo test --release --locked)
+
+      - name: Package for Windows
+        if: matrix.name == 'windows'
+        run: |
+          (cd helper && cargo build --release --locked)
+          (cd desktop && cargo build --release --locked)
+          mkdir -p out/Ucap
+          cp desktop/target/release/ucap.exe helper/target/release/ucap-helper.exe LICENSE out/Ucap/
+          cp helper/vendor/tinyasr/LICENSE out/Ucap/LICENSE-TinyASR
+          cp -r models out/Ucap/
+          (cd out && 7z a -bso0 ../Ucap-windows.zip Ucap)
+
+      - name: Package for the Mac
+        if: matrix.name == 'mac'
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          app=out/Ucap.app/Contents
+          mkdir -p $app/MacOS $app/Resources
+          for part in helper:ucap-helper desktop:ucap; do
+            crate=${part%%:*} program=${part##*:}
+            for target in x86_64-apple-darwin aarch64-apple-darwin; do
+              (cd $crate && cargo build --release --locked --target $target)
+            done
+            lipo -create -output $app/MacOS/$program $crate/target/*-apple-darwin/release/$program
+          done
+          cp desktop/Info.plist $app/
+          cp -r models $app/Resources/
+          cp LICENSE $app/Resources/
+          cp helper/vendor/tinyasr/LICENSE $app/Resources/LICENSE-TinyASR
+          codesign --force --sign - $app/MacOS/ucap-helper
+          codesign --force --sign - out/Ucap.app
+          codesign --verify --deep --strict out/Ucap.app
+          ditto -c -k --keepParent out/Ucap.app Ucap-mac.zip
+
+      - name: Open the app and look at it
+        run: |
+          case ${{ matrix.name }} in
+            windows) program=out/Ucap/ucap.exe ;;
+            mac) program=out/Ucap.app/Contents/MacOS/ucap ;;
+          esac
+          unset UCAP_MODELS
+          $program & tray=$!
+          UCAP_RAW="$PWD/helper/tests/data/mixed-id.f32" $program --panel 200 150 & panel=$!
+          sleep 12
+          if [ ${{ matrix.name }} = mac ]; then
+            screencapture -x screen.png
+            ps -axo rss,time,command | grep '[U]cap.app'
+          else
+            powershell -Command 'Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save("$PWD\screen.png"); Get-Process ucap* | Format-Table Name,WorkingSet64,CPU'
+          fi
+          kill -0 $tray && kill -0 $panel
+          kill $tray $panel
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "screen-${{ matrix.name }}", path: screen.png }
+      - uses: actions/upload-artifact@v4
+        with: { name: "Ucap-${{ matrix.name }}", path: "Ucap-${{ matrix.name }}.zip" }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v5
+        with: { pattern: Ucap-*, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease --generate-notes Ucap-*.zip
+        env: { GH_TOKEN: "${{ github.token }}" }
