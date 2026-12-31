@@ -1,5 +1,5 @@
-# Builds and tests the Windows and Mac apps. A version tag also publishes them.
-name: Desktop
+# Builds and tests the packages for Ubuntu, Windows and the Mac. A version tag also publishes them.
+name: Packages
 on:
   push:
     branches: [main]
@@ -100,13 +100,45 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: "Ucap-${{ matrix.name }}", path: "Ucap-${{ matrix.name }}.zip" }
 
+  deb:
+    needs: audio
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: audio, path: helper/tests/data }
+      - run: rustup update stable && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev-bin
+      - run: ./models.sh models
+      - name: Test
+        working-directory: helper
+        env: { UCAP_MODELS: "${{ github.workspace }}/models" }
+        run: cargo test --release --locked && cargo build --release --locked
+      - name: Package
+        run: packaging/deb.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' helper/Cargo.toml | head -1)" models
+      - name: Install it and recognize speech
+        run: |
+          sudo apt-get install -y --no-install-recommends ./ucap_*.deb
+          # stdin stays open until the helper is done
+          sleep 20 | /usr/share/ucap/bin/ucap-helper --lang id --models /usr/share/ucap/models --raw helper/tests/data/mixed-id.f32 | tail -1 | tee result
+          grep -qi 'tolong review' result
+          gsettings --schemadir /usr/share/gnome-shell/extensions/ucap@spdin/schemas get org.gnome.shell.extensions.ucap language
+          sudo apt-get remove -y ucap
+          test ! -e /usr/lib/ucap
+      - uses: actions/upload-artifact@v4
+        with: { name: Ucap-deb, path: "ucap_*.deb" }
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, deb]
     runs-on: ubuntu-24.04
     permissions: { contents: write }
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
         with: { pattern: Ucap-*, merge-multiple: true }
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease --generate-notes Ucap-*.zip
+      - run: |
+          version=${GITHUB_REF_NAME#v}
+          sed "s/VERSION/$version/g" packaging/release-notes.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --prerelease --title "Ucap $version (preview)" --notes-file notes.md Ucap-*.zip ucap_*.deb
         env: { GH_TOKEN: "${{ github.token }}" }

@@ -6,11 +6,25 @@ Dictation for the GNOME top bar, the Windows tray and the Mac menu bar. Click th
 
 *Ucap* is Indonesian for "say". I built it to dictate in Indonesian with English words mixed in. It also has an English mode.
 
-- **Private.** Speech is recognized on your computer with [TinyASR](https://github.com/dkaraush/tinyasr). Audio and text are never written to disk. Only the GNOME installer uses the internet, to download the models.
+- **Private.** Speech is recognized on your computer with [TinyASR](https://github.com/dkaraush/tinyasr). Audio and text are never written to disk. Only `install.sh` uses the internet, to download the models.
 - **Light.** On GNOME nothing runs in the background. On Windows and the Mac only the icon does. The recorder and the model start when you open the panel and exit when you close it. While recording, the helper used about 90 MB of RAM and 0.4 of a CPU core on a Core Ultra 7 155H, with no GPU.
 - **Live.** Words appear as you speak, with punctuation and capital letters.
 
 ## Install
+
+### Ubuntu 24.04
+
+Download the `.deb` from [Releases](https://github.com/spdin/ucap/releases), then run this in the folder it is in:
+
+```bash
+sudo apt install ./ucap_*_amd64.deb
+```
+
+Log out and back in, then turn it on:
+
+```bash
+gnome-extensions enable ucap@spdin
+```
 
 ### Windows and Mac (preview)
 
@@ -25,7 +39,7 @@ The apps are not signed with a paid certificate, so both systems warn you the fi
 
 Click the icon to open or close the panel. Right-click it to quit.
 
-### GNOME
+### From source, for GNOME
 
 You need GNOME Shell 46 (Ubuntu 24.04), [Rust](https://rustup.rs), a C linker (`build-essential` on Ubuntu) and `pw-record` (`pipewire-bin`).
 
@@ -57,7 +71,7 @@ TinyASR supports 75 languages. To add one, put its model in `models.sh` and its 
 
 ## Uninstall
 
-On Windows and the Mac, quit Ucap and delete it. On GNOME:
+On Windows and the Mac, quit Ucap and delete it. The Ubuntu package goes with `sudo apt remove ucap`. After `install.sh`:
 
 ```bash
 gnome-extensions disable ucap@spdin

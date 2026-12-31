@@ -1,3 +1,4 @@
 target/
 helper/tests/data/
 extension/schemas/gschemas.compiled
+*.deb

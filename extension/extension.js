@@ -11,7 +11,10 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {Dictation} from './dictation.js';
 
-const HOME = GLib.build_filenamev([GLib.get_user_data_dir(), 'ucap']);
+// install.sh puts the helper and the models in the user's data folder, the Debian package in a system one
+const HOME = [GLib.get_user_data_dir(), ...GLib.get_system_data_dirs()]
+    .map(dir => GLib.build_filenamev([dir, 'ucap']))
+    .find(dir => GLib.file_test(`${dir}/bin/ucap-helper`, GLib.FileTest.IS_EXECUTABLE)) ?? '/usr/lib/ucap';
 const BARS = 48;
 
 const STATUS = {
