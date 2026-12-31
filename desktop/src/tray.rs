@@ -84,7 +84,7 @@ fn place(click: [f64; 2], [left, top, width, height]: [f64; 4], scale: f64) -> [
     [x / scale, y / scale]
 }
 
-/// A microphone, drawn in white on Windows and as a template (the system picks the color) on the Mac.
+/// A microphone in orange, which shows on light and dark taskbars. The Mac uses only its shape and picks the color.
 fn icon() -> Icon {
     const N: u32 = 32;
     let inside = |x: f32, y: f32| {
@@ -98,7 +98,7 @@ fn icon() -> Icon {
     for i in 0..N * N {
         // 4 x 4 samples per pixel for smooth edges
         let hits = (0..16).filter(|s| inside((i % N) as f32 + (s % 4) as f32 / 4.0 + 0.125, (i / N) as f32 + (s / 4) as f32 / 4.0 + 0.125)).count();
-        rgba.extend([255, 255, 255, (hits * 255 / 16) as u8]);
+        rgba.extend([0xe9, 0x54, 0x20, (hits * 255 / 16) as u8]);
     }
     Icon::from_rgba(rgba, N, N).expect("the icon has the right size")
 }

@@ -126,7 +126,7 @@ impl Panel {
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).max_height(height).show(ui, |ui| {
             let text = self.dictation.text();
             if !text.is_empty() {
-                ui.label(RichText::new(&text).size(16.0));
+                ui.label(RichText::new(&text).size(16.0).color(ui.visuals().strong_text_color()));
             }
             if !self.dictation.message.is_empty() {
                 ui.label(&self.dictation.message);
