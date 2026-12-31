@@ -83,12 +83,10 @@ fn missing_model_reports_error() {
 
 #[test]
 fn closed_stdin_ends_the_process() {
-    // a FIFO nobody writes to stands in for an endless recording
-    let fifo = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("endless.fifo");
-    let _ = std::fs::remove_file(&fifo);
-    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-    let hold = std::fs::OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
-    let mut c = spawn("id", models(), fifo);
+    // long enough to be busy for many seconds
+    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("long.f32");
+    std::fs::write(&p, std::fs::read(data("mixed-id.f32")).unwrap().repeat(100)).unwrap();
+    let mut c = spawn("id", models(), p);
     std::thread::sleep(Duration::from_millis(500));
     assert!(c.try_wait().unwrap().is_none(), "exited early");
     drop(c.stdin.take());
@@ -97,5 +95,4 @@ fn closed_stdin_ends_the_process() {
         assert!(t.elapsed() < Duration::from_secs(2), "still running");
         std::thread::sleep(Duration::from_millis(20));
     }
-    drop(hold);
 }
