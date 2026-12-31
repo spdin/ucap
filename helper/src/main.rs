@@ -38,10 +38,16 @@ fn emit(v: Value) {
     }
 }
 
+/// Reports the outcome and exits. Holding stdout keeps the audio thread from adding a line after the last one.
+fn finish(v: Value, code: i32) -> ! {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{v}").and_then(|_| out.flush());
+    exit(code)
+}
+
 fn fail(message: String) -> ! {
     MICROPHONE.stop();
-    emit(json!({"type": "error", "message": message}));
-    exit(1)
+    finish(json!({"type": "error", "message": message}), 1)
 }
 
 /// Loudness of a block on a 0..1 scale: -60 dBFS and below is 0, full scale is 1.
@@ -215,9 +221,7 @@ fn main() {
         fail("The microphone is silent. Check that it is not muted and that Ucap may use it.".into());
     }
     text.apply(&session.finish(), &speech);
-    emit(json!({"type": "done", "text": text.committed, "reason": reason}));
-    // skip destructors: the stdin thread is still blocked on a read
-    exit(0)
+    finish(json!({"type": "done", "text": text.committed, "reason": reason}), 0)
 }
 
 fn load_vad(dir: &std::path::Path) -> tinyasr::Vad {
